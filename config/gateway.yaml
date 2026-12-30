@@ -1,0 +1,56 @@
+# 生产级多模型 AI 推理网关配置
+routing:
+  strategy: "cost_aware"   # cost_aware | weighted | priority
+
+cache:
+  enabled: true
+  max_entries: 500
+  ttl_s: 300
+  similarity_threshold: 0.72
+
+circuit_breaker:
+  failure_threshold: 2
+  recovery_timeout_s: 15.0
+
+rate_limit:
+  rpm: 120
+  tpm: 120000
+  max_daily_cost_usd: 5.0
+
+resilience:
+  max_retries_per_provider: 1
+
+security:
+  mask_pii: true
+
+# 支持混合配置 mock（离线压测/演练）与 openai_compat（DashScope/DeepSeek/OpenAI/Ollama）
+providers:
+  - name: "fast-cheap-primary"
+    kind: "mock"
+    tier: "fast"
+    model: "qwen-turbo"
+    weight: 3
+    priority: 10
+    price_in_per_1k: 0.0003
+    price_out_per_1k: 0.0006
+    simulated_latency_ms: 12
+
+  - name: "strong-primary"
+    kind: "mock"
+    tier: "strong"
+    model: "qwen-plus"
+    weight: 2
+    priority: 20
+    price_in_per_1k: 0.0020
+    price_out_per_1k: 0.0060
+    simulated_latency_ms: 28
+
+  - name: "backup-fallback"
+    kind: "mock"
+    tier: "backup"
+    model: "deepseek-chat"
+    weight: 1
+    priority: 30
+    price_in_per_1k: 0.0010
+    price_out_per_1k: 0.0020
+    simulated_latency_ms: 22

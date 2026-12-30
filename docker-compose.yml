@@ -1,0 +1,11 @@
+services:
+  llm-gateway:
+    build: .
+    container_name: llm-gateway-pro
+    ports:
+      - "8767:8767"
+    volumes:
+      - ./config:/app/config:ro
+      - ./.gateway:/app/.gateway
+      - ./reports:/app/reports
+    restart: unless-stopped

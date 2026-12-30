@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>LLM Gateway Pro · 多模型推理网关运维台</title>
+  <style>
+    body { font-family: "Microsoft YaHei", system-ui, sans-serif; margin: 0; background: #f5f7fb; color: #1f2937; }
+    header { background: #111827; color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; }
+    main { max-width: 1200px; margin: 20px auto; padding: 0 16px 40px; }
+    .panel { background: #fff; padding: 16px 20px; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); margin-bottom: 16px; }
+    .panel h2 { margin: 0 0 12px; font-size: 16px; color: #111827; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .card { background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0; }
+    .card .num { font-size: 20px; font-weight: 700; color: #2563eb; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    input[type="text"] { flex: 1; min-width: 280px; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; }
+    button { padding: 8px 14px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; font-size: 13px; }
+    button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+    button.danger { background: #dc2626; color: #fff; border-color: #dc2626; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid #e5e7eb; text-align: left; font-size: 12px; }
+    th { background: #f1f5f9; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .b-CLOSED { background: #dcfce7; color: #166534; }
+    .b-OPEN { background: #fee2e2; color: #991b1b; }
+    .b-HALF_OPEN { background: #fef3c7; color: #92400e; }
+    .muted { color: #64748b; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>LLM Gateway Pro</strong> · OpenAI 兼容多模型路由 / SSE 流式 / 熔断 / 倒排语义缓存 / 成本审计</div>
+    <div>
+      <select id="strategySel" onchange="switchStrategy(this.value)" style="padding:6px 10px;border-radius:6px;">
+        <option value="cost_aware">策略: cost_aware (成本分级)</option>
+        <option value="weighted">策略: weighted (加权灰度)</option>
+        <option value="priority">策略: priority (主备优先)</option>
+      </select>
+      <button onclick="clearCache()">清空缓存</button>
+      <button onclick="runBench()">一键并发压测 (30 req)</button>
+      <button onclick="refreshAll()">刷新状态</button>
+    </div>
+  </header>
+  <main>
+    <section class="panel">
+      <h2>实时指标概览</h2>
+      <div class="cards" id="kpiCards"></div>
+    </section>
+
+    <section class="panel">
+      <h2>上游 Provider 与熔断器状态（可点击故障注入测试自动降级）</h2>
+      <table>
+        <thead><tr><th>Provider</th><th>模型</th><th>层级</th><th>熔断器状态</th><th>连续失败</th><th>故障注入</th></tr></thead>
+        <tbody id="provBody"></tbody>
+      </table>
+    </section>
+
+    <section class="panel">
+      <h2>OpenAI 兼容接口实时测试（POST /v1/chat/completions）</h2>
+      <div class="row">
+        <input type="text" id="promptInput" placeholder="输入测试内容（试试含手机号 13912990905 或重复/换句话提问）" />
+        <label style="font-size:13px;"><input type="checkbox" id="streamChk" checked /> SSE 流式输出</label>
+        <button class="primary" onclick="sendChat()">发送请求</button>
+      </div>
+      <div id="chatResult" class="muted"></div>
+    </section>
+
+    <section class="panel">
+      <h2>最近请求审计日志</h2>
+      <table>
+        <thead><tr><th>时间</th><th>Provider</th><th>模型</th><th>缓存命中</th><th>降级</th><th>PII脱敏</th><th>耗时(ms)</th><th>成本($)</th><th>状态</th></tr></thead>
+        <tbody id="logBody"></tbody>
+      </table>
+    </section>
+  </main>
+  <script>
+    async function refreshAll() {
+      const [sRes, pRes, lRes] = await Promise.all([
+        fetch('/api/stats'), fetch('/api/providers'), fetch('/api/logs')
+      ]);
+      const s = await sRes.json();
+      const p = await pRes.json();
+      const l = await lRes.json();
+
+      if (p.strategy) document.getElementById('strategySel').value = p.strategy;
+      document.getElementById('kpiCards').innerHTML = `
+        <div class="card"><div class="muted">总请求数</div><div class="num">${s.total_requests}</div></div>
+        <div class="card"><div class="muted">语义缓存命中率</div><div class="num">${s.cache_hit_rate_pct}%</div></div>
+        <div class="card"><div class="muted">成本节省比例</div><div class="num">${s.cost_saved_pct}%</div></div>
+        <div class="card"><div class="muted">平均 TTFT / P95</div><div class="num">${s.avg_ttft_ms} / ${s.p95_ms} ms</div></div>
+        <div class="card"><div class="muted">熔断降级次数</div><div class="num">${s.failover_count}</div></div>
+        <div class="card"><div class="muted">成功率</div><div class="num">${s.success_rate_pct}%</div></div>
+      `;
+
+      document.getElementById('provBody').innerHTML = (p.providers || []).map(x => `
+        <tr>
+          <td><strong>${x.name}</strong></td><td>${x.model}</td><td>${x.tier}</td>
+          <td><span class="badge b-${x.state}">${x.state}</span></td>
+          <td>${x.consecutive_failures}/${x.failure_threshold}</td>
+          <td><button class="${x.fault_mode ? 'danger' : ''}" onclick="toggleFault('${x.name}', ${!x.fault_mode})">${x.fault_mode ? '已注入故障（点击恢复）' : '注入 503 故障'}</button></td>
+        </tr>
+      `).join('');
+
+      document.getElementById('logBody').innerHTML = (l.logs || []).map(r => `
+        <tr>
+          <td>${r.created_at}</td><td>${r.provider}</td><td>${r.model}</td>
+          <td>${r.cache_layer}</td><td>${r.failover_used ? 'YES' : '-'}</td>
+          <td>${r.pii_masked}</td><td>${r.latency_ms}</td><td>${r.cost_usd}</td><td>${r.status_code}</td>
+        </tr>
+      `).join('');
+    }
+
+    async function toggleFault(name, enabled) {
+      await fetch(`/api/providers/${name}/fault`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled})
+      });
+      await refreshAll();
+    }
+
+    async function switchStrategy(strategy) {
+      await fetch('/api/strategy', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({strategy})
+      });
+      await refreshAll();
+    }
+
+    async function clearCache() {
+      const res = await fetch('/api/cache/clear', { method: 'POST' });
+      const d = await res.json();
+      alert(`已清空 ${d.cleared} 条语义缓存`);
+      await refreshAll();
+    }
+
+    async function sendChat() {
+      const text = document.getElementById('promptInput').value.trim();
+      if (!text) return;
+      const useStream = document.getElementById('streamChk').checked;
+      const outEl = document.getElementById('chatResult');
+      if (useStream) {
+        outEl.innerHTML = '<strong>流式回复：</strong><span id="streamText"></span><br/><span id="streamMeta" class="muted"></span>';
+        const res = await fetch('/v1/chat/completions', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({model: 'auto', stream: true, messages: [{role: 'user', content: text}]})
+        });
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, {stream: true});
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const payload = line.slice(6).trim();
+            if (payload === '[DONE]') continue;
+            const obj = JSON.parse(payload);
+            const delta = obj.choices && obj.choices[0].delta && obj.choices[0].delta.content;
+            if (delta) document.getElementById('streamText').textContent += delta;
+            if (obj.x_gateway) {
+              const gw = obj.x_gateway;
+              document.getElementById('streamMeta').textContent =
+                `路由=${gw.provider} | 缓存=${gw.cache_layer} | 降级=${gw.failover_used} | PII脱敏=${gw.pii_masked} | TTFT=${gw.ttft_ms}ms | 成本=$${gw.cost_usd}`;
+            }
+          }
+        }
+        await refreshAll();
+        return;
+      }
+
+      const res = await fetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({model: 'auto', messages: [{role: 'user', content: text}]})
+      });
+      const d = await res.json();
+      const gw = d.x_gateway || {};
+      const reply = d.choices ? d.choices[0].message.content : JSON.stringify(d);
+      outEl.innerHTML =
+        `<strong>回复：</strong>${reply}<br/><span class="muted">路由=${gw.provider} | 缓存=${gw.cache_layer} | 降级=${gw.failover_used} | PII脱敏=${gw.pii_masked} | 耗时=${gw.latency_ms}ms | 成本=$${gw.cost_usd}</span>`;
+      await refreshAll();
+    }
+
+    async function runBench() {
+      const res = await fetch('/api/bench', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({requests: 30, concurrency: 6})
+      });
+      const d = await res.json();
+      alert(`压测完成！QPS=${d.metrics.qps}，缓存命中率=${d.metrics.cache_hit_rate_pct}%，成本节省=${d.metrics.cost_saved_pct}%。\n报告：${d.report_path}`);
+      await refreshAll();
+    }
+
+    refreshAll();
+  </script>
+</body>
+</html>

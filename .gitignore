@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.gateway/
+reports/
+config/gateway.local.yaml
+.DS_Store
+Thumbs.db
